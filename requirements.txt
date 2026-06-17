@@ -2,3 +2,6 @@ streamlit>=1.30.0
 google-genai>=0.1.0
 pandas
 plotly
+folium>=0.15.0
+streamlit-folium>=0.18.0
+openpyxl

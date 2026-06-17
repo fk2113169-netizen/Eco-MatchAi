@@ -4,8 +4,10 @@ import json
 import math
 import time
 import os
+import io
 import plotly.express as px
-import plotly.graph_objects as go
+import folium
+from streamlit_folium import st_folium
 
 # ---------------------------------------------------------
 # Page Configurations & Setup
@@ -129,14 +131,20 @@ st.markdown("""
         border: 1px solid #A9C3B4;
     }
     
-    /* Custom Styled Cards for supplies/demands */
-    .card-view {
-        background-color: #ffffff;
-        border: 1px solid #E8F0EB;
-        border-radius: 10px;
-        padding: 1rem;
-        margin-bottom: 0.75rem;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.01);
+    /* Ingestion Forms Styling */
+    .ingest-box-a {
+        background-color: #E8F0EB;
+        padding: 1.5rem;
+        border-radius: 12px;
+        border: 1px solid #A9C3B4;
+        margin-bottom: 1.5rem;
+    }
+    .ingest-box-b {
+        background-color: #E2E8F0;
+        padding: 1.5rem;
+        border-radius: 12px;
+        border: 1px solid #CBD5E1;
+        margin-bottom: 1.5rem;
     }
     
     /* Button Customization */
@@ -182,10 +190,91 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# Mock Data & Session State Initialization
+# Safe API Key retrieval fallback loop
+# ---------------------------------------------------------
+active_api_key = None
+active_maps_key = None
+
+try:
+    if "GEMINI_API_KEY" in st.secrets:
+        active_api_key = st.secrets["GEMINI_API_KEY"]
+except Exception:
+    pass
+
+try:
+    if "Maps_API_KEY" in st.secrets:
+        active_maps_key = st.secrets["Maps_API_KEY"]
+    elif "MAPS_API_KEY" in st.secrets:
+        active_maps_key = st.secrets["MAPS_API_KEY"]
+except Exception:
+    pass
+
+# Sidebar Key Inputs
+st.sidebar.markdown("### 🔑 API Keys & Security")
+
+if not active_api_key:
+    active_api_key = st.sidebar.text_input(
+        "Enter Google Gemini API Key:",
+        type="password",
+        help="Get a key from Google AI Studio. Required for semantic matching reasoning."
+    )
+
+if not active_maps_key:
+    active_maps_key = st.sidebar.text_input(
+        "Enter Google Maps API Key (Optional):",
+        type="password",
+        help="Optional. If provided, layers official Google Map tiles. Otherwise, falls back to open-source CartoDB mapping."
+    )
+
+# Soft stop check
+if not active_api_key:
+    st.markdown("""
+    <div style="background-color: #FEE2E2; padding: 2rem; border-radius: 12px; border: 1px solid #FCA5A5; margin-bottom: 2rem;">
+        <h3 style="color: #991B1B; margin: 0 0 0.5rem 0;">⚠️ Security Notice: Gemini API Key Required</h3>
+        <p style="color: #7F1D1D; margin: 0;">Please provide your Google Gemini API Key in the sidebar settings. Without a key, the Multi-Agent matching routines are suspended to prevent application exceptions.</p>
+    </div>
+    """, unsafe_allow_html=True)
+    st.stop()
+
+# ---------------------------------------------------------
+# Helper Functions (Distance & Coordinate Resolution)
+# ---------------------------------------------------------
+def get_lat_lon(location):
+    """Retrieve latitude & longitude for standard mock locations."""
+    loc_map = {
+        "charlotte": (35.2271, -80.8431),
+        "seattle": (47.6062, -122.3321),
+        "austin": (30.2672, -97.7431),
+        "baton rouge": (30.4515, -91.1871),
+        "san jose": (37.3382, -121.8863),
+        "richmond": (37.5407, -77.4360),
+        "portland": (45.5152, -122.6784),
+        "san antonio": (29.4241, -98.4936),
+        "houston": (29.7604, -95.3698),
+        "oakland": (37.8044, -122.2712)
+    }
+    cleaned = location.split(",")[0].strip().lower()
+    if cleaned not in loc_map:
+        # Stable mock coordinate generation based on city name hash
+        h = hash(cleaned)
+        lat = 30.0 + (abs(h) % 15)
+        lon = -120.0 + (abs(h * 31) % 45)
+        return lat, lon
+    return loc_map[cleaned]
+
+def haversine_math(lat1, lon1, lat2, lon2):
+    """Calculate the great-circle distance between two coordinates in miles."""
+    R = 3958.8  # Earth radius in miles
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    a = math.sin(d_lat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lon / 2) ** 2
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return R * c
+
+# ---------------------------------------------------------
+# Mock Data Initialization
 # ---------------------------------------------------------
 def init_session_state():
-    # Pre-populate supplies
     if "supplies" not in st.session_state:
         st.session_state.supplies = [
             {
@@ -196,6 +285,8 @@ def init_session_state():
                 "quantity": 500.0,
                 "unit": "kg",
                 "location": "Charlotte, NC",
+                "latitude": 35.2271,
+                "longitude": -80.8431,
                 "details": "Unused off-cuts from garment manufacturing, 100% organic cotton, clean and sorted."
             },
             {
@@ -206,7 +297,9 @@ def init_session_state():
                 "quantity": 12.0,
                 "unit": "tons",
                 "location": "Seattle, WA",
-                "details": "Dehydrated spent coffee grounds from large-scale cold brew production, high nitrogen content."
+                "latitude": 47.6062,
+                "longitude": -122.3321,
+                "details": "Dehydrated spent coffee grounds from cold brew production, high nitrogen compost value."
             },
             {
                 "id": "S3",
@@ -216,7 +309,9 @@ def init_session_state():
                 "quantity": 45.0,
                 "unit": "tons",
                 "location": "Austin, TX",
-                "details": "Recycled concrete crushed to 1-inch size, free of rebar, suitable for road base or drainage."
+                "latitude": 30.2672,
+                "longitude": -97.7431,
+                "details": "Recycled concrete crushed to 1-inch size, free of rebar, suitable for sub-base fill."
             },
             {
                 "id": "S4",
@@ -226,6 +321,8 @@ def init_session_state():
                 "quantity": 15.0,
                 "unit": "tons",
                 "location": "Baton Rouge, LA",
+                "latitude": 30.4515,
+                "longitude": -91.1871,
                 "details": "Synthetic gypsum generated during flue gas desulfurization, high purity calcium sulfate."
             },
             {
@@ -236,11 +333,12 @@ def init_session_state():
                 "quantity": 2.5,
                 "unit": "tons",
                 "location": "San Jose, CA",
+                "latitude": 37.3382,
+                "longitude": -121.8863,
                 "details": "Stripped FR-4 fiberglass boards without electronic components, shredded."
             }
         ]
         
-    # Pre-populate demands
     if "demands" not in st.session_state:
         st.session_state.demands = [
             {
@@ -251,6 +349,8 @@ def init_session_state():
                 "quantity": 800.0,
                 "unit": "kg",
                 "location": "Richmond, VA",
+                "latitude": 37.5407,
+                "longitude": -77.4360,
                 "details": "Looking for clean cotton, paper, or hemp fibers to process into blown-in attic insulation."
             },
             {
@@ -261,7 +361,9 @@ def init_session_state():
                 "quantity": 10.0,
                 "unit": "tons",
                 "location": "Portland, OR",
-                "details": "Seeking coffee grounds, fruit pulps, or vegetable wastes for industrial composting compost line."
+                "latitude": 45.5152,
+                "longitude": -122.6784,
+                "details": "Seeking coffee grounds, fruit pulps, or vegetable wastes for composting lines."
             },
             {
                 "id": "D3",
@@ -271,6 +373,8 @@ def init_session_state():
                 "quantity": 100.0,
                 "unit": "tons",
                 "location": "San Antonio, TX",
+                "latitude": 29.4241,
+                "longitude": -98.4936,
                 "details": "Acquiring crushed concrete, asphalt, or masonry debris for highway subgrade construction."
             },
             {
@@ -281,7 +385,9 @@ def init_session_state():
                 "quantity": 30.0,
                 "unit": "tons",
                 "location": "Houston, TX",
-                "details": "Requires high-grade gypsum (natural or synthetic) for plasterboard manufacturing."
+                "latitude": 29.7604,
+                "longitude": -95.3698,
+                "details": "Requires gypsum (natural or synthetic) for plasterboard manufacturing."
             },
             {
                 "id": "D5",
@@ -291,11 +397,12 @@ def init_session_state():
                 "quantity": 5.0,
                 "unit": "tons",
                 "location": "Oakland, CA",
-                "details": "Searching for shredded fiberglass or composite scrap to use as structural filler in thermoset resins."
+                "latitude": 37.8044,
+                "longitude": -122.2712,
+                "details": "Searching for shredded fiberglass or composite scrap to use as structural filler."
             }
         ]
         
-    # Pre-populate recent successful transactions
     if "transactions" not in st.session_state:
         st.session_state.transactions = [
             {
@@ -336,7 +443,6 @@ def init_session_state():
             }
         ]
 
-    # Placeholder for calculated matches
     if "matches" not in st.session_state:
         st.session_state.matches = []
         st.session_state.last_calculated = None
@@ -344,50 +450,10 @@ def init_session_state():
 init_session_state()
 
 # ---------------------------------------------------------
-# Helper Functions (Distance, Math, & LLM Clients)
-# ---------------------------------------------------------
-def get_lat_lon(location):
-    """Retrieve latitude & longitude for mock locations (for distance logic)."""
-    loc_map = {
-        "charlotte": (35.2271, -80.8431),
-        "seattle": (47.6062, -122.3321),
-        "austin": (30.2672, -97.7431),
-        "baton rouge": (30.4515, -91.1871),
-        "san jose": (37.3382, -121.8863),
-        "richmond": (37.5407, -77.4360),
-        "portland": (45.5152, -122.6784),
-        "san antonio": (29.4241, -98.4936),
-        "houston": (29.7604, -95.3698),
-        "oakland": (37.8044, -122.2712)
-    }
-    cleaned = location.split(",")[0].strip().lower()
-    if cleaned not in loc_map:
-        # Generate stable coordinate hash to mock cities consistently
-        h = hash(cleaned)
-        lat = 30.0 + (abs(h) % 15)
-        lon = -120.0 + (abs(h * 31) % 45)
-        return lat, lon
-    return loc_map[cleaned]
-
-def haversine_distance(loc1, loc2):
-    """Calculate the great-circle distance between two locations in miles."""
-    lat1, lon1 = get_lat_lon(loc1)
-    lat2, lon2 = get_lat_lon(loc2)
-    R = 3958.8  # Earth radius in miles
-    d_lat = math.radians(lat2 - lat1)
-    d_lon = math.radians(lon2 - lon1)
-    a = math.sin(d_lat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lon / 2) ** 2
-    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-    return R * c
-
-# ---------------------------------------------------------
-# Agent 1 (The Matchmaker) & Agent 2 (The Impact Calculator)
+# Agentic Matching Engine Logic
 # ---------------------------------------------------------
 def fallback_matchmaker_engine(supplies, demands):
-    """
-    Agent 1 & Agent 2 Rule-based Fallback Model.
-    Runs immediately when Gemini API key is missing or invalid.
-    """
+    """Agent 1 & 2 Rule-based fallback classifier."""
     matches = []
     initial_match_ids = {
         ("S1", "D1"), ("S2", "D2"), ("S3", "D3"), ("S4", "D4"), ("S5", "D5")
@@ -402,7 +468,6 @@ def fallback_matchmaker_engine(supplies, demands):
             confidence = 50
             explanation = ""
             
-            # 1. Predefined matches for static mock data
             if (s_id, d_id) in initial_match_ids:
                 match_found = True
                 if s_id == "S1" and d_id == "D1":
@@ -420,102 +485,75 @@ def fallback_matchmaker_engine(supplies, demands):
                 elif s_id == "S5" and d_id == "D5":
                     confidence = 85
                     explanation = "CircuitRecycle's stripped fiberglass PCB substrates can be shredded and milled to serve as structural reinforcement filler in PolymerComposite's resin matrices."
-            
-            # 2. Heuristics for newly added data
             else:
-                cotton_keywords = ["cotton", "textile", "fabric", "garment", "apparel", "fiber"]
+                # Basic keyword heuristics
+                cotton_keywords = ["cotton", "textile", "fabric", "garment", "fiber", "scraps"]
                 cellulose_keywords = ["insulation", "cellulosic", "cellulose", "fiber", "stuffing", "wool"]
-                
-                coffee_keywords = ["coffee", "brewery", "spent", "spent grounds", "organic", "food", "waste", "compost"]
-                fertilizer_keywords = ["fertilizer", "compost", "nitrogen", "soil", "agriculture", "fertilizing"]
-                
-                concrete_keywords = ["concrete", "demolition", "cement", "brick", "masonry", "aggregate", "stone"]
-                road_keywords = ["road", "sub-base", "base", "highway", "infrastructure", "fill", "gravel"]
-                
-                gypsum_keywords = ["gypsum", "flue gas", "calcium sulfate", "by-product"]
-                plaster_keywords = ["plaster", "wallboard", "sheetrock", "board", "plasterboard", "feedstock"]
-                
-                fiberglass_keywords = ["fiberglass", "pcb", "substrate", "board", "circuit"]
+                coffee_keywords = ["coffee", "organic", "food", "waste", "spent grounds"]
+                fertilizer_keywords = ["fertilizer", "compost", "nitrogen", "soil", "composting"]
+                concrete_keywords = ["concrete", "demolition", "cement", "aggregate", "rubble"]
+                road_keywords = ["road", "sub-base", "base", "highway", "infrastructure", "fill"]
+                gypsum_keywords = ["gypsum", "flue gas", "calcium sulfate"]
+                plaster_keywords = ["plaster", "wallboard", "sheetrock", "board", "feedstock"]
+                fiberglass_keywords = ["fiberglass", "pcb", "substrate", "circuit"]
                 composite_keywords = ["composite", "polymer", "resin", "reinforce", "reinforcing", "filler"]
                 
-                # Textile mapping
                 if any(k in s_mat for k in cotton_keywords) and any(k in d_mat for k in cellulose_keywords):
                     match_found = True
-                    confidence = 84 + (4 if s["industry"] == d["industry"] else 0)
-                    explanation = f"Industrial Symbiosis Match: {s['company']}'s {s['material']} supply serves as an ideal cellulosic substitute for {d['company']}'s raw demand. Diverting this scrap avoids resource-intensive cotton or synthetic fiber cultivation."
-                
-                # Composting/Agriculture mapping
+                    confidence = 86
+                    explanation = f"Textile Circularity Match: {s['company']}'s raw scraps serve as a cellulosic fiber alternative for {d['company']}."
                 elif any(k in s_mat for k in coffee_keywords) and any(k in d_mat for k in fertilizer_keywords):
                     match_found = True
-                    confidence = 91
-                    explanation = f"Organic Composting Match: Nitrogen-rich {s['material']} by-product from {s['company']} directly satisfies {d['company']}'s agricultural composting requirements. Keeps wet organic wastes out of anaerobic landfill environments."
-                
-                # Construction Aggregate mapping
+                    confidence = 90
+                    explanation = f"Organic Agriculture Match: Nitrogenous compost value of {s['material']} replaces chemical fertilizers for {d['company']}."
                 elif any(k in s_mat for k in concrete_keywords) and any(k in d_mat for k in road_keywords):
                     match_found = True
-                    confidence = 80
-                    explanation = f"Recycled Aggregate Match: Recovered mineral fractions ({s['material']}) from {s['company']} can be crushed and sized to fulfill subgrade and roadway base specification for {d['company']}, saving pristine quarry stone."
-                
-                # Gypsum mapping
+                    confidence = 83
+                    explanation = f"Recycled Mineral Aggregates Match: Crushed structural elements replace quarried subgrade fills for highway foundation."
                 elif any(k in s_mat for k in gypsum_keywords) and any(k in d_mat for k in plaster_keywords):
                     match_found = True
-                    confidence = 87
-                    explanation = f"Synthetic Gypsum Match: Flue gas / industrial by-product {s['material']} generated by {s['company']} matches {d['company']}'s feedstock. It bypasses mining operations and features identical chemical properties."
-                
-                # Composites mapping
+                    confidence = 88
+                    explanation = f"Industrial By-product Swap: Synthetic flue gas gypsum is chemically equivalent to plasterboard feedstocks."
                 elif any(k in s_mat for k in fiberglass_keywords) and any(k in d_mat for k in composite_keywords):
                     match_found = True
-                    confidence = 82
-                    explanation = f"Structural Composite Match: Reinforcement filler substitute identified. Shredded board scrap ({s['material']}) from {s['company']} can replace glass fibers in {d['company']}'s structural resin polymer matrix."
-                
-                # General Industry matching fallback
+                    confidence = 80
+                    explanation = f"Reinforcement Filler Symbiosis: Ground composite fibers replace virgin polymer matrix reinforcing agents."
                 elif s["industry"] == d["industry"]:
                     match_found = True
-                    confidence = 72
-                    explanation = f"Same-Sector Symbiosis: Both operations are in '{s['industry']}'. Material properties of {s['company']}'s {s['material']} suggests moderate industrial compatibility for {d['company']}'s {d['material']} process."
-                
-                # Keyword matching fallback
+                    confidence = 70
+                    explanation = f"Sector Overlap: Both operates in '{s['industry']}'. Material matches are compatible based on industrial sectors."
                 elif len(set(s_mat.split()) & set(d_mat.split())) > 0:
                     match_found = True
-                    confidence = 68
-                    explanation = f"Keyword Compatibility: Matched based on semantic overlap in descriptors ({s['material']} and {d['material']}). Demonstrates local material recovery opportunity."
+                    confidence = 65
+                    explanation = f"Shared Keywords: Matched based on textual description similarities: '{s['material']}' and '{d['material']}'."
 
             if match_found:
-                # ---------------------------------------------------------
-                # Agent 2 (Impact Calculator) Fallback logic
-                # ---------------------------------------------------------
-                dist = haversine_distance(s["location"], d["location"])
+                # Math-based distance logic
+                dist = haversine_math(s["latitude"], s["longitude"], d["latitude"], d["longitude"])
                 
-                # Standardize quantity to kilograms
                 qty_s_kg = s["quantity"] * 1000.0 if s["unit"] == "tons" else s["quantity"]
                 qty_d_kg = d["quantity"] * 1000.0 if d["unit"] == "tons" else d["quantity"]
                 matched_qty_kg = min(qty_s_kg, qty_d_kg)
                 landfill_diverted_tons = matched_qty_kg / 1000.0
                 
-                # Define baseline carbon factors (kg CO2e saved per kg)
-                # Sourced from standard lifecycle carbon databases ( virgin - recycled )
                 c_factor = 1.5
                 if "cotton" in s_mat or "textile" in s_mat or "fabric" in s_mat:
-                    c_factor = 5.5  # Heavy savings on cotton virgin manufacturing
+                    c_factor = 5.5
                 elif "coffee" in s_mat or "organic" in s_mat or "food" in s_mat:
-                    c_factor = 2.2  # Landfill methane avoidance + chemical fertilizer replacement
+                    c_factor = 2.2
                 elif "concrete" in s_mat or "aggregate" in s_mat:
-                    c_factor = 0.08  # Lower per-kg savings, but high tonnage
+                    c_factor = 0.08
                 elif "gypsum" in s_mat:
                     c_factor = 0.18
                 elif "fiberglass" in s_mat or "pcb" in s_mat:
                     c_factor = 1.8
                 
                 avoided_production_emissions = matched_qty_kg * c_factor
-                recycled_footprint = avoided_production_emissions * 0.10 # Assume 10% footprint to process waste
-                
-                # Shipping savings: local vs 1000 miles baseline national shipping
-                # 0.15 kg CO2e / ton-mile = 0.00015 kg CO2e / kg-mile
+                recycled_footprint = avoided_production_emissions * 0.10
                 shipping_saved = matched_qty_kg * 0.00015 * (1000 - dist)
-                
                 carbon_saved_kg = avoided_production_emissions - recycled_footprint + shipping_saved
                 
-                comp_text = f"Sourcing secondary {s['material']} from {s['company']} in {s['location']} instead of virgin equivalents from far-off suppliers saves {carbon_saved_kg:,.0f} kg CO2e and diverts {landfill_diverted_tons:,.2f} tons from landfills."
+                comp_text = f"Sourcing secondary {s['material']} from {s['company']} ({s['location']}) saves {carbon_saved_kg:,.0f} kg CO2e and diverts {landfill_diverted_tons:,.2f} tons from landfills."
                 
                 matches.append({
                     "supply_id": s_id,
@@ -532,36 +570,23 @@ def fallback_matchmaker_engine(supplies, demands):
 
 
 def run_gemini_matchmaker(supplies, demands, api_key):
-    """
-    Agent 1 (The Matchmaker) using Gemini API to discover semantic symbiosis matches.
-    """
+    """Agent 1 Matchmaker using Google Gemini API."""
     try:
-        # Import the google genai client dynamically
         from google import genai
         from google.genai import types
         
         client = genai.Client(api_key=api_key)
         
         supplies_data = [{
-            "id": s["id"],
-            "company": s["company"],
-            "industry": s["industry"],
-            "material": s["material"],
-            "quantity": s["quantity"],
-            "unit": s["unit"],
-            "location": s["location"],
-            "details": s.get("details", "")
+            "id": s["id"], "company": s["company"], "industry": s["industry"], 
+            "material": s["material"], "quantity": s["quantity"], "unit": s["unit"], 
+            "location": s["location"], "details": s.get("details", "")
         } for s in supplies]
         
         demands_data = [{
-            "id": d["id"],
-            "company": d["company"],
-            "industry": d["industry"],
-            "material": d["material"],
-            "quantity": d["quantity"],
-            "unit": d["unit"],
-            "location": d["location"],
-            "details": d.get("details", "")
+            "id": d["id"], "company": d["company"], "industry": d["industry"], 
+            "material": d["material"], "quantity": d["quantity"], "unit": d["unit"], 
+            "location": d["location"], "details": d.get("details", "")
         } for d in demands]
         
         prompt = f"""
@@ -573,57 +598,38 @@ Here are the active Waste Supplies:
 Here are the active Raw Material Demands:
 {json.dumps(demands_data, indent=2)}
 
-Your goal is to evaluate if any Waste Supply can serve as a viable raw material substitute for a Raw Material Demand. 
-Be creative but scientifically and industrially realistic. For example:
-- Cotton scraps can be shredded and used as cellulose fibers for attic insulation or furniture stuffing.
-- Spent coffee grounds are rich in nitrogen and can be used for organic fertilizer composting.
-- Crushed concrete aggregates can replace sub-base fill aggregate for road base.
-- Flue gas gypsum can replace virgin gypsum in plasterboard manufacturing.
-- Fiberglass circuit board scrap can be shredded and used as a reinforcing structural agent in polymers.
-
-For each valid match, you must calculate a "Confidence Score" between 0% and 100% based on material compatibility, volume suitability, and geographic feasibility.
-
-Return a JSON array of matches. Do not include any markdown formatting or surrounding text, just the raw JSON. The JSON structure must be:
+Identify valid compatibilities (e.g. matching cotton textile scraps with cellulose fibers). Calculate a "Confidence Score" (0-100).
+Return a JSON array of matches. Do not include any markdown styling, just the raw JSON. The JSON structure:
 [
   {{
     "supply_id": "S1",
     "demand_id": "D1",
     "confidence": 85,
-    "explanation": "Apex Textiles' cotton scraps can be mechanically shredded into raw cellulosic fibers, perfectly satisfying EcoInsulate's demand. Both are located in the East Coast region (Charlotte, NC and Richmond, VA), making transport highly feasible."
-  }},
-  ...
+    "explanation": "Apex Textiles' cotton scraps can be mechanically shredded into raw cellulosic fibers, satisfying EcoInsulate's demand."
+  }}
 ]
-If no matches are found, return an empty array [].
 """
-        
         response = client.models.generate_content(
             model='gemini-2.5-flash',
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json"
-            )
+            config=types.GenerateContentConfig(response_mime_type="application/json")
         )
         
         text = response.text.strip()
-        # strip markdown fence tags if present
         if text.startswith("```"):
             lines = text.split("\n")
             if lines[0].startswith("```json"):
                 text = "\n".join(lines[1:-1])
             elif lines[0].startswith("```"):
                 text = "\n".join(lines[1:-1])
-                
-        matches = json.loads(text)
-        return matches
+        return json.loads(text)
     except Exception as e:
         st.warning(f"Gemini API matching error: {e}. Falling back to Rule-based engine.")
         return None
 
 
 def run_gemini_impact_calculator(matches, supplies, demands, api_key):
-    """
-    Agent 2 (The Impact Calculator) using Gemini API to calculate local shipping savings and LCA savings.
-    """
+    """Agent 2 LCA Impact Calculator using Google Gemini API."""
     try:
         from google import genai
         from google.genai import types
@@ -635,58 +641,39 @@ def run_gemini_impact_calculator(matches, supplies, demands, api_key):
         
         matches_data = []
         for m in matches:
-            s_id = m["supply_id"]
-            d_id = m["demand_id"]
+            s_id, d_id = m["supply_id"], m["demand_id"]
             if s_id in supplies_dict and d_id in demands_dict:
-                s = supplies_dict[s_id]
-                d = demands_dict[d_id]
+                s, d = supplies_dict[s_id], demands_dict[d_id]
                 matches_data.append({
-                    "supply_id": s_id,
-                    "demand_id": d_id,
-                    "supply_material": s["material"],
-                    "supply_quantity": s["quantity"],
-                    "supply_unit": s["unit"],
-                    "supply_location": s["location"],
-                    "demand_material": d["material"],
-                    "demand_quantity": d["quantity"],
-                    "demand_unit": d["unit"],
-                    "demand_location": d["location"]
+                    "supply_id": s_id, "demand_id": d_id,
+                    "supply_material": s["material"], "supply_quantity": s["quantity"],
+                    "supply_unit": s["unit"], "supply_location": s["location"],
+                    "demand_material": d["material"], "demand_quantity": d["quantity"],
+                    "demand_unit": d["unit"], "demand_location": d["location"]
                 })
                 
         if not matches_data:
             return []
             
         prompt = f"""
-You are the Environmental Impact Calculator Agent at EcoMatch AI. Your role is to calculate carbon savings and create an environmental impact scorecard for the following material matches.
-
-Matches to evaluate:
+You are the Environmental Impact Calculator Agent at EcoMatch AI. For these matches:
 {json.dumps(matches_data, indent=2)}
 
-Use the following carbon factor logic to estimate carbon emissions saved by sourcing waste materials locally instead of importing virgin materials:
-1. Virgin Material Production Carbon Footprint:
-   - Cotton/Textiles: 6.0 kg CO2e per kg
-   - Coffee grounds/Organic waste: 2.5 kg CO2e per kg (composting avoids methane from landfill, plus replaces chemical fertilizer)
-   - Concrete/Aggregate: 0.08 kg CO2e per kg
-   - Gypsum: 0.2 kg CO2e per kg
-   - Fiberglass/Composites: 2.0 kg CO2e per kg
-   - Default/Other: 1.5 kg CO2e per kg
-2. Waste/Recycled Processing Carbon Footprint:
-   - Sourced material has a processing footprint of 10% of its virgin counterpart.
-3. Shipping Emissions:
-   - Transport by road emits 0.15 kg CO2e per ton-mile (0.00015 kg CO2e per kg-mile).
-   - Baseline virgin material shipping: Assumed to be sourced from a distant national hub, average 1000 miles away.
-   - Local shipping: Sourced from the supply location to the demand location. You will calculate the air distance or estimate it (e.g. Seattle to Portland is ~150 miles, Austin to San Antonio is ~80 miles, Charlotte to Richmond is ~250 miles, Baton Rouge to Houston is ~270 miles, San Jose to Oakland is ~40 miles). If locations are different, estimate distance in miles.
-   - Sourcing locally saves shipping carbon = (Quantity in kg) * 0.00015 * (1000 - Local Distance in miles). Note: Convert tons to kg first if quantity is in tons (1 ton = 1000 kg).
+Estimate carbon emissions saved by sourcing waste materials locally:
+1. Virgin Production Carbon Footprint:
+   - Textiles: 6.0 kg CO2e/kg
+   - Coffee/Organic waste: 2.5 kg CO2e/kg
+   - Concrete/Aggregate: 0.08 kg CO2e/kg
+   - Gypsum: 0.2 kg CO2e/kg
+   - Fiberglass/Composites: 2.0 kg CO2e/kg
+   - Other: 1.5 kg CO2e/kg
+2. Waste processing footprint = 10% of virgin.
+3. Shipping:
+   - Road transport: 0.15 kg CO2e per ton-mile (0.00015 kg CO2e per kg-mile)
+   - Baseline virgin transport = 1000 miles.
+   - Local transport = Distance between cities (e.g. Seattle to Portland ~150 miles, Austin to San Antonio ~80 miles). Sourcing locally saves shipping emissions.
 
-For each match, output:
-- supply_id
-- demand_id
-- local_distance_miles (estimated distance)
-- landfill_diverted_tons (the quantity matched, converted to tons)
-- carbon_saved_kg (Total Avoided Virgin Emissions + Shipping Emissions Saved - Recycled Processing Emissions)
-- comparison_text (a summary of the impact, e.g., 'Sourcing recycled cotton from Charlotte instead of virgin cotton from Texas saves 3,000 kg CO2e and diverts 500kg from landfill.')
-
-Return a JSON array of these scorecards. Do not include any markdown wrappers or surrounding text, just the raw JSON. The JSON structure must be:
+Return a JSON array of scorecards:
 [
   {{
     "supply_id": "S1",
@@ -694,17 +681,14 @@ Return a JSON array of these scorecards. Do not include any markdown wrappers or
     "local_distance_miles": 250,
     "landfill_diverted_tons": 0.5,
     "carbon_saved_kg": 2850,
-    "comparison_text": "Sourcing textile scrap from Charlotte instead of virgin fibers saves 2,850 kg CO2e and diverts 500 kg of waste from landfills."
-  }},
-  ...
+    "comparison_text": "Sourcing textile scrap from Charlotte instead of virgin fibers saves 2,850 kg CO2e and diverts 0.5 tons of waste from landfills."
+  }}
 ]
 """
         response = client.models.generate_content(
             model='gemini-2.5-flash',
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json"
-            )
+            config=types.GenerateContentConfig(response_mime_type="application/json")
         )
         
         text = response.text.strip()
@@ -714,27 +698,22 @@ Return a JSON array of these scorecards. Do not include any markdown wrappers or
                 text = "\n".join(lines[1:-1])
             elif lines[0].startswith("```"):
                 text = "\n".join(lines[1:-1])
-                
-        impacts = json.loads(text)
-        return impacts
+        return json.loads(text)
     except Exception as e:
-        st.warning(f"Impact Calculator Agent error: {e}. Falling back to Rule-based calculations.")
+        st.warning(f"Gemini Impact calculations failed: {e}. Falling back to calculations.")
         return None
 
+
 def trigger_matching_run(api_key=None):
-    """Orchestrates Agent 1 and Agent 2 outputs, storing the result in st.session_state."""
-    with st.spinner("🤖 Multi-Agent Recalculating Matches... (Evaluating Compatibilities & Carbon scorecards)"):
-        # Initialise fallback first
+    """Triggers Multi-Agent calculations or fallbacks."""
+    with st.spinner("🤖 Multi-Agent Engine Processing Matches..."):
         fallback_matches = fallback_matchmaker_engine(st.session_state.supplies, st.session_state.demands)
         
         if api_key:
-            # 1. Run Matchmaker Agent
             gemini_matches = run_gemini_matchmaker(st.session_state.supplies, st.session_state.demands, api_key)
             if gemini_matches:
-                # 2. Run Impact Calculator Agent on matches
                 scorecards = run_gemini_impact_calculator(gemini_matches, st.session_state.supplies, st.session_state.demands, api_key)
                 if scorecards:
-                    # Assemble final match results
                     scorecard_map = {(sc["supply_id"], sc["demand_id"]): sc for sc in scorecards}
                     assembled = []
                     for m in gemini_matches:
@@ -752,26 +731,21 @@ def trigger_matching_run(api_key=None):
                                 "comparison_text": sc["comparison_text"]
                             })
                         else:
-                            # Fallback if specific scorecard calculation is missing
-                            match_details = [x for x in fallback_matches if x["supply_id"] == m["supply_id"] and x["demand_id"] == m["demand_id"]]
-                            if match_details:
-                                assembled.append({
-                                    **m,
-                                    "local_distance_miles": match_details[0]["local_distance_miles"],
-                                    "landfill_diverted_tons": match_details[0]["landfill_diverted_tons"],
-                                    "carbon_saved_kg": match_details[0]["carbon_saved_kg"],
-                                    "comparison_text": match_details[0]["comparison_text"]
-                                })
+                            fallback_d = [x for x in fallback_matches if x["supply_id"] == m["supply_id"] and x["demand_id"] == m["demand_id"]]
+                            if fallback_d:
+                                assembled.append({**m, **fallback_d[0]})
                             else:
                                 assembled.append(m)
-                    
                     st.session_state.matches = assembled
                     st.session_state.last_calculated = time.strftime("%H:%M:%S")
                     return
         
-        # Use fallbacks if no api key or error
         st.session_state.matches = fallback_matches
         st.session_state.last_calculated = time.strftime("%H:%M:%S")
+
+# First run checks
+if not st.session_state.matches:
+    trigger_matching_run(active_api_key)
 
 # ---------------------------------------------------------
 # UI Header Section
@@ -784,67 +758,33 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# Sidebar Configuration (API keys, System Status, Reset)
+# Sidebar System Actions
 # ---------------------------------------------------------
-st.sidebar.markdown("### ⚙️ System settings")
-
-# Safe API Key retrieval fallback loop
-active_api_key = None
-
-try:
-    if "GEMINI_API_KEY" in st.secrets:
-        active_api_key = st.secrets["GEMINI_API_KEY"]
-except Exception:
-    # Secrets file or key does not exist, pass gracefully to handle via UI fallback
-    pass
-
-# If not found in secrets, provide a clean text input in the sidebar
-if not active_api_key:
-    active_api_key = st.sidebar.text_input(
-        "Enter Google Gemini API Key:", 
-        type="password", 
-        help="Get a key from Google AI Studio. Your key is processed securely locally."
-    )
-    if not active_api_key:
-        st.warning("⚠️ Please provide a Google Gemini API Key in the sidebar to activate the AI Matchmaking features.")
-        st.stop() # Soft-stops execution elegantly rather than showing a red stack trace
-
-if active_api_key:
-    st.sidebar.success("🟢 Gemini Engine Activated")
-    st.sidebar.info("Model: `gemini-2.5-flash` for matching and LCA calculation.")
-
-# First run check
-if not st.session_state.matches:
-    trigger_matching_run(active_api_key)
-
-# Active stats in sidebar
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 📊 Ledger state")
 st.sidebar.markdown(f"**Supply Entries:** {len(st.session_state.supplies)}")
 st.sidebar.markdown(f"**Demand Entries:** {len(st.session_state.demands)}")
-st.sidebar.markdown(f"**Identified Matches:** {len(st.session_state.matches)}")
+st.sidebar.markdown(f"**AI Identified Matches:** {len(st.session_state.matches)}")
 
-# Sidebar actions
 if st.sidebar.button("🔄 Recalculate Matches"):
     trigger_matching_run(active_api_key)
-    st.toast("Recalculated potential symbiosis paths!", icon="🤖")
+    st.toast("Recalculated compatibility vectors!", icon="🤖")
 
-if st.sidebar.button("🗑️ Reset Ledger to Default"):
+if st.sidebar.button("🗑️ Reset Database"):
     st.session_state.clear()
     init_session_state()
     trigger_matching_run(active_api_key)
     st.rerun()
 
 # ---------------------------------------------------------
-# App Layout Tabs
+# Main Tabs Configuration
 # ---------------------------------------------------------
-tab1, tab2, tab3 = st.tabs(["📊 At a Glance (Dashboard)", "♻️ AI Matchmaking Engine", "🏪 Marketplace Ledger"])
+tab1, tab2, tab3 = st.tabs(["📊 At a Glance (Dashboard)", "📥 Ingest Materials", "♻️ AI Matchmaking Engine"])
 
 # ---------------------------------------------------------
 # Tab 1: Dashboard Analytics Tab ("At a Glance")
 # ---------------------------------------------------------
 with tab1:
-    # Compute Analytics
     completed_tx = [tx for tx in st.session_state.transactions if tx["status"] in ["Completed", "In Transit", "Contract Signed"]]
     
     total_diverted = sum(
@@ -854,7 +794,6 @@ with tab1:
     total_carbon = sum(tx["carbon_saved_kg"] for tx in completed_tx)
     total_value = sum(tx["value_exchanged"] for tx in completed_tx)
     
-    # 3-Column Metrics Layout
     col1, col2, col3 = st.columns(3)
     
     with col1:
@@ -886,23 +825,87 @@ with tab1:
         
     st.markdown("---")
     
+    # FOLIUM INTERACTIVE MAPPING LAYOUT
+    st.subheader("🗺️ National Circular Symbiosis Network")
+    st.markdown("Pins represent Waste Supplies (Green) and Material Demands (Blue). Connecting lines indicate active circular matches.")
+    
+    # Initialize Folium Map centered in US
+    m_tiles = "CartoDB positron"
+    if active_maps_key:
+        m_tiles = f"https://mt1.google.com/vt/lyrs=m&x={{x}}&y={{y}}&z={{z}}&key={active_maps_key}"
+        
+    m = folium.Map(
+        location=[38.0, -96.0], 
+        zoom_start=4, 
+        tiles=m_tiles,
+        attr="Google Maps" if active_maps_key else "CartoDB Positron"
+    )
+    
+    # Render Supplies (Green Pins)
+    for s in st.session_state.supplies:
+        if s.get("latitude") and s.get("longitude"):
+            folium.Marker(
+                location=[s["latitude"], s["longitude"]],
+                popup=folium.Popup(
+                    f"<b>📤 {s['company']} (Supply)</b><br>"
+                    f"Material: {s['material']}<br>"
+                    f"Qty: {s['quantity']} {s['unit']}<br>"
+                    f"City: {s['location']}", 
+                    max_width=300
+                ),
+                icon=folium.Icon(color="green", icon="leaf")
+            ).add_to(m)
+            
+    # Render Demands (Blue Pins)
+    for d in st.session_state.demands:
+        if d.get("latitude") and d.get("longitude"):
+            folium.Marker(
+                location=[d["latitude"], d["longitude"]],
+                popup=folium.Popup(
+                    f"<b>🏭 {d['company']} (Demand)</b><br>"
+                    f"Material: {d['material']}<br>"
+                    f"Qty: {d['quantity']} {d['unit']}<br>"
+                    f"City: {d['location']}", 
+                    max_width=300
+                ),
+                icon=folium.Icon(color="blue", icon="industry", prefix="fa")
+            ).add_to(m)
+            
+    # Render connecting lines for successfully matched pairs
+    supplies_dict = {s["id"]: s for s in st.session_state.supplies}
+    demands_dict = {d["id"]: d for d in st.session_state.demands}
+    
+    for match in st.session_state.matches:
+        s_id = match["supply_id"]
+        d_id = match["demand_id"]
+        if s_id in supplies_dict and d_id in demands_dict:
+            s, d = supplies_dict[s_id], demands_dict[d_id]
+            if s.get("latitude") and s.get("longitude") and d.get("latitude") and d.get("longitude"):
+                folium.PolyLine(
+                    locations=[(s["latitude"], s["longitude"]), (d["latitude"], d["longitude"])],
+                    color="#2D6A4F",
+                    weight=3,
+                    opacity=0.7,
+                    popup=f"<b>Match Compatibility: {match['confidence']}%</b><br>"
+                          f"Saved: {match['carbon_saved_kg']:,} kg CO2e"
+                ).add_to(m)
+                
+    st_folium(m, width="100%", height=450, returned_objects=[])
+    
+    st.markdown("---")
+    
     # Graphs & Recent successful matches
     g_col1, g_col2 = st.columns([3, 2])
     
     with g_col1:
-        st.subheader("📈 Environmental & Economic Performance")
-        
-        # Prepare Plotly graphs for premium aesthetic
+        st.subheader("📈 Carbon Savings Breakdown")
         if completed_tx:
             chart_df = pd.DataFrame(completed_tx)
-            
-            # Custom styled chart for Carbon Saved
             fig_carbon = px.bar(
                 chart_df, 
                 x="material", 
                 y="carbon_saved_kg",
                 color="carbon_saved_kg",
-                title="CO2e Emissions Saved by Material Type (kg)",
                 labels={"material": "Material Type", "carbon_saved_kg": "Carbon Saved (kg CO2e)"},
                 color_continuous_scale=["#A2B997", "#2D6A4F", "#134e3a"],
                 text_auto='.0f'
@@ -921,8 +924,6 @@ with tab1:
             
     with g_col2:
         st.subheader("🔔 Recent Symbiosis Activity")
-        
-        # Display Transaction feed
         for tx in reversed(st.session_state.transactions):
             status_color = "#2D6A4F" if tx["status"] == "Completed" else "#F59E0B"
             st.markdown(f"""
@@ -943,45 +944,201 @@ with tab1:
             """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# Tab 2: The AI Matchmaking Engine Tab ("Find Matches")
+# Tab 2: Data Ingestion Tab ("Ingest Materials")
 # ---------------------------------------------------------
 with tab2:
-    st.subheader("🧠 Symbiosis Compatibility Directory")
-    st.markdown("Below are matches discovered by the AI agents assessing materials compatibility, transportation mileage, and lifecycle carbon savings.")
+    st.subheader("📥 Materials Ingestion Center")
+    st.markdown("Ingest industrial supply and demands using manual forms or batch CSV/Excel uploaders.")
     
-    # Calculate indicators
-    engine_name = "Gemini AI Multi-Agent Engine" if active_api_key else "EcoMatch Heuristic Engine"
+    col_i1, col_i2 = st.columns(2)
+    
+    # Form A: Manual Entry
+    with col_i1:
+        st.markdown("<div class='ingest-box-a'>", unsafe_allow_html=True)
+        st.markdown("### 📝 Form A: Manual Ingestion")
+        with st.form("manual_ingest_form", clear_on_submit=True):
+            entry_type = st.radio("Posting Type", ["Waste Supply (Producer)", "Material Demand (Buyer)"])
+            company = st.text_input("Company Name", placeholder="e.g. EcoFibers Corp")
+            industry = st.selectbox("Industry Category", ["Textiles", "Construction", "Food Processing", "Chemicals", "Electronics", "Other"])
+            material = st.text_input("Material Description", placeholder="e.g. Cardboard waste")
+            
+            col_qty, col_unit = st.columns([2, 1])
+            with col_qty:
+                quantity = st.number_input("Volume/Quantity", min_value=0.1, value=10.0, step=0.1)
+            with col_unit:
+                unit = st.selectbox("Unit", ["tons", "kg"])
+                
+            location = st.text_input("City, State", placeholder="e.g. Portland, OR")
+            
+            col_lat, col_lon = st.columns(2)
+            with col_lat:
+                lat_in = st.number_input("Latitude (Optional)", value=0.0, format="%.4f", help="Leave 0.0 to auto-locate city name.")
+            with col_lon:
+                lon_in = st.number_input("Longitude (Optional)", value=0.0, format="%.4f", help="Leave 0.0 to auto-locate city name.")
+                
+            details = st.text_area("Specifications/Details", placeholder="Describe impurities, packing details, moisture context...")
+            
+            submit_manual = st.form_submit_button("Post Listing")
+            if submit_manual:
+                if not company or not material or not location:
+                    st.error("Company Name, Material Description, and City, State are required fields.")
+                else:
+                    lat = lat_in if lat_in != 0.0 else get_lat_lon(location)[0]
+                    lon = lon_in if lon_in != 0.0 else get_lat_lon(location)[1]
+                    
+                    new_record = {
+                        "company": company,
+                        "industry": industry,
+                        "material": material,
+                        "quantity": float(quantity),
+                        "unit": unit,
+                        "location": location,
+                        "latitude": lat,
+                        "longitude": lon,
+                        "details": details
+                    }
+                    
+                    if "Supply" in entry_type:
+                        new_record["id"] = f"S{len(st.session_state.supplies) + 1}"
+                        st.session_state.supplies.append(new_record)
+                        st.success(f"Published Supply Listing {new_record['id']} successfully!")
+                    else:
+                        new_record["id"] = f"D{len(st.session_state.demands) + 1}"
+                        st.session_state.demands.append(new_record)
+                        st.success(f"Published Demand Listing {new_record['id']} successfully!")
+                        
+                    trigger_matching_run(active_api_key)
+                    st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+    # Form B: Bulk File Ingestion
+    with col_i2:
+        st.markdown("<div class='ingest-box-b'>", unsafe_allow_html=True)
+        st.markdown("### 📂 Form B: Bulk Ingestion")
+        st.markdown("Upload a CSV or Excel (`.xlsx`) sheet matching the templates below to add multiple records in one click.")
+        
+        # Download templates
+        template_csv = "Type,Company,Industry,Material,Quantity,Unit,Location,Latitude,Longitude,Details\nSupply,Organic Farms,Food Processing,Spent coffee grounds,8.5,tons,\"Portland, OR\",45.5152,-122.6784,Clean organic waste\nDemand,Fibers Group,Construction,Raw cellulosic fibers,600,kg,\"Richmond, VA\",37.5407,-77.4360,Clean insulation filler"
+        st.download_button(
+            label="📥 Download Template (CSV)",
+            data=template_csv,
+            file_name="ecomatch_bulk_template.csv",
+            mime="text/csv"
+        )
+        
+        st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+        
+        uploaded_file = st.file_uploader("Upload Bulk Material File (CSV or Excel)", type=["csv", "xlsx"])
+        if uploaded_file is not None:
+            try:
+                if uploaded_file.name.endswith(".csv"):
+                    df = pd.read_csv(uploaded_file)
+                else:
+                    df = pd.read_excel(uploaded_file)
+                    
+                df.columns = [c.strip().lower() for c in df.columns]
+                required_cols = ["type", "company", "industry", "material", "quantity", "unit", "location"]
+                missing = [c for c in required_cols if c not in df.columns]
+                
+                if missing:
+                    st.error(f"Missing required columns: {', '.join(missing)}")
+                else:
+                    new_supplies = []
+                    new_demands = []
+                    for _, row in df.iterrows():
+                        row_type = str(row["type"]).strip().lower()
+                        lat_val = row.get("latitude")
+                        lon_val = row.get("longitude")
+                        
+                        if pd.isna(lat_val) or pd.isna(lon_val) or float(lat_val) == 0.0:
+                            lat, lon = get_lat_lon(str(row["location"]))
+                        else:
+                            lat, lon = float(lat_val), float(lon_val)
+                            
+                        record = {
+                            "company": str(row["company"]),
+                            "industry": str(row["industry"]),
+                            "material": str(row["material"]),
+                            "quantity": float(row["quantity"]),
+                            "unit": str(row["unit"]),
+                            "location": str(row["location"]),
+                            "latitude": lat,
+                            "longitude": lon,
+                            "details": str(row["details"]) if "details" in df.columns and not pd.isna(row["details"]) else "Bulk Ingested Listing"
+                        }
+                        
+                        if "supply" in row_type:
+                            record["id"] = f"S{len(st.session_state.supplies) + len(new_supplies) + 1}"
+                            new_supplies.append(record)
+                        elif "demand" in row_type:
+                            record["id"] = f"D{len(st.session_state.demands) + len(new_demands) + 1}"
+                            new_demands.append(record)
+                            
+                    if new_supplies:
+                        st.session_state.supplies.extend(new_supplies)
+                    if new_demands:
+                        st.session_state.demands.extend(new_demands)
+                        
+                    total_loaded = len(new_supplies) + len(new_demands)
+                    if total_loaded > 0:
+                        st.success(f"📥 Successfully ingested {total_loaded} records ({len(new_supplies)} supplies, {len(new_demands)} demands)!")
+                        trigger_matching_run(active_api_key)
+                        st.rerun()
+                    else:
+                        st.warning("No valid records found in uploader. Ensure the 'Type' column contains 'Supply' or 'Demand'.")
+            except Exception as e:
+                st.error(f"Error reading file: {e}")
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+    st.markdown("---")
+    
+    # Table Ledger
+    st.subheader("📂 Active Symbiosis Ledgers")
+    table_supplies, table_demands = st.tabs(["Active Waste Supplies (Producers)", "Active Material Demands (Buyers)"])
+    
+    with table_supplies:
+        supp_df = pd.DataFrame(st.session_state.supplies)
+        st.dataframe(
+            supp_df[["id", "company", "industry", "material", "quantity", "unit", "location", "latitude", "longitude"]], 
+            use_container_width=True, hide_index=True
+        )
+        
+    with table_demands:
+        dem_df = pd.DataFrame(st.session_state.demands)
+        st.dataframe(
+            dem_df[["id", "company", "industry", "material", "quantity", "unit", "location", "latitude", "longitude"]], 
+            use_container_width=True, hide_index=True
+        )
+
+# ---------------------------------------------------------
+# Tab 3: The AI Matchmaking Engine Tab ("Find Matches")
+# ---------------------------------------------------------
+with tab3:
+    st.subheader("🧠 Circular Symbiosis Compatibilities")
+    st.markdown("Multi-agent evaluation of industrial material matches, local shipping distances, and carbon offset calculations.")
+    
     calc_time = st.session_state.last_calculated if st.session_state.last_calculated else "Never"
-    
+    engine_name = "Gemini AI Multi-Agent Core"
     st.markdown(f"""
     <div style="font-size: 0.85rem; color: #64748B; margin-bottom: 1.5rem; background-color: #E8F0EB; padding: 0.5rem 1rem; border-radius: 6px; display: inline-block; border: 1px solid #A9C3B4;">
-        ⚙️ <strong>Active Algorithm:</strong> {engine_name} | 🕒 <strong>Last Calculated:</strong> {calc_time}
+        ⚙️ <strong>Orchestration Algorithm:</strong> {engine_name} | 🕒 <strong>Last Calculated:</strong> {calc_time}
     </div>
     """, unsafe_allow_html=True)
     
-    # Display Matches
     if not st.session_state.matches:
-        st.info("No compatibility matches found. Try modifying or posting new material supply/demand listings.")
+        st.info("No compatibility matches found. Try ingesting new material listings.")
     else:
-        # Build lookup tables for details
         supplies_dict = {s["id"]: s for s in st.session_state.supplies}
         demands_dict = {d["id"]: d for d in st.session_state.demands}
         
         for idx, match in enumerate(st.session_state.matches):
-            s_id = match["supply_id"]
-            d_id = match["demand_id"]
-            
-            # Make sure records still exist
+            s_id, d_id = match["supply_id"], match["demand_id"]
             if s_id not in supplies_dict or d_id not in demands_dict:
                 continue
                 
-            s = supplies_dict[s_id]
-            d = demands_dict[d_id]
-            
+            s, d = supplies_dict[s_id], demands_dict[d_id]
             confidence = match["confidence"]
             exp = match["explanation"]
-            
-            # Advanced scorecard fields
             dist = match.get("local_distance_miles", 0)
             diverted_t = match.get("landfill_diverted_tons", 0)
             saved_co2 = match.get("carbon_saved_kg", 0)
@@ -1005,12 +1162,10 @@ with tab2:
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
-            
+                
             with col_m2:
-                # Add action button in a nice layout corresponding to the card
                 st.markdown("<div style='height: 25px;'></div>", unsafe_allow_html=True)
                 
-                # Check supply quantity & demand quantity
                 qty_s_kg = s["quantity"] * 1000.0 if s["unit"] == "tons" else s["quantity"]
                 qty_d_kg = d["quantity"] * 1000.0 if d["unit"] == "tons" else d["quantity"]
                 exchanged_qty_kg = min(qty_s_kg, qty_d_kg)
@@ -1024,25 +1179,22 @@ with tab2:
                     <div style="height: 15px;"></div>
                 """, unsafe_allow_html=True)
                 
-                # Render button
-                btn_key = f"transact_{s_id}_{d_id}_{idx}"
+                btn_key = f"transact_match_{s_id}_{d_id}_{idx}"
                 if st.button("Initiate Symbiosis", key=btn_key, use_container_width=True):
-                    # Add to transactions database
-                    # Calculate reasonable value exchanged (e.g. mock rates)
-                    rate = 100.0  # default dollars per ton
-                    if "cotton" in s['material'].lower() or "textile" in s['material'].lower():
+                    rate = 100.0
+                    s_mat_l = s['material'].lower()
+                    if "cotton" in s_mat_l or "textile" in s_mat_l:
                         rate = 1700.0
-                    elif "coffee" in s['material'].lower() or "organic" in s['material'].lower():
+                    elif "coffee" in s_mat_l or "organic" in s_mat_l:
                         rate = 360.0
-                    elif "concrete" in s['material'].lower() or "aggregate" in s['material'].lower():
+                    elif "concrete" in s_mat_l:
                         rate = 120.0
-                    elif "gypsum" in s['material'].lower():
+                    elif "gypsum" in s_mat_l:
                         rate = 220.0
-                    elif "fiberglass" in s['material'].lower():
+                    elif "fiberglass" in s_mat_l:
                         rate = 1960.0
                         
                     value_exchanged = exchanged_qty_t * rate
-                    
                     tx_id = f"TX{len(st.session_state.transactions) + 101}"
                     new_tx = {
                         "id": tx_id,
@@ -1058,126 +1210,8 @@ with tab2:
                     }
                     st.session_state.transactions.append(new_tx)
                     
-                    # Update supply and demand quantities or remove them if fulfilled
-                    # For simplicity of this demo, we keep them but show transaction success!
                     st.balloons()
                     st.success(f"🎉 Success! Contract {tx_id} created between {s['company']} and {d['company']}.")
                     time.sleep(1)
                     st.rerun()
                 st.markdown("</div>", unsafe_allow_html=True)
-
-# ---------------------------------------------------------
-# Tab 3: Marketplace Ledger Tab ("Post Material / Demand")
-# ---------------------------------------------------------
-with tab3:
-    st.subheader("🏪 Material Supply & Demand Registry")
-    st.markdown("Post secondary supplies or raw input demands. Registering new listings runs the multi-agent matchmaking engine to spot symbiosis targets.")
-    
-    col_f1, col_f2 = st.columns(2)
-    
-    with col_f1:
-        st.markdown("<div style='background-color: #E8F0EB; padding: 1.5rem; border-radius: 12px; border: 1px solid #A9C3B4;'>", unsafe_allow_html=True)
-        st.markdown("### 📤 Post Waste Supply (Producer)")
-        with st.form("supply_form", clear_on_submit=True):
-            company = st.text_input("Company Name", placeholder="e.g. Apex Textiles Ltd.")
-            industry = st.selectbox(
-                "Industry Category", 
-                ["Textiles", "Construction", "Food Processing", "Chemicals", "Electronics", "Other"]
-            )
-            material = st.text_input("Material Description", placeholder="e.g. Off-cut cotton fabrics")
-            
-            col_fq1, col_fq2 = st.columns([2, 1])
-            with col_fq1:
-                quantity = st.number_input("Volume/Quantity", min_value=0.1, value=1.0, step=0.1)
-            with col_fq2:
-                unit = st.selectbox("Unit", ["tons", "kg"], key="supply_unit")
-                
-            location = st.text_input("Location (City, State)", placeholder="e.g. Charlotte, NC")
-            details = st.text_area("Material Specifications (LCA/Chemicals)", placeholder="Describe cleanliness, impurities, processing details...")
-            
-            submit_supply = st.form_submit_button("Publish Waste Supply")
-            if submit_supply:
-                if not company or not material or not location:
-                    st.error("Please fill in Company, Material, and Location fields.")
-                else:
-                    new_id = f"S{len(st.session_state.supplies) + 1}"
-                    new_supply = {
-                        "id": new_id,
-                        "company": company,
-                        "industry": industry,
-                        "material": material,
-                        "quantity": float(quantity),
-                        "unit": unit,
-                        "location": location,
-                        "details": details
-                    }
-                    st.session_state.supplies.append(new_supply)
-                    # Recalculate matches immediately
-                    trigger_matching_run(active_api_key)
-                    st.toast(f"Published Supply {new_id} & re-computed symbiosis options!", icon="✅")
-                    st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-        
-    with col_f2:
-        st.markdown("<div style='background-color: #E2E8F0; padding: 1.5rem; border-radius: 12px; border: 1px solid #CBD5E1;'>", unsafe_allow_html=True)
-        st.markdown("### 📥 Post Material Demand (Buyer)")
-        with st.form("demand_form", clear_on_submit=True):
-            company = st.text_input("Company Name", placeholder="e.g. EcoInsulate Ltd.")
-            industry = st.selectbox(
-                "Industry Category", 
-                ["Textiles", "Construction", "Food Processing", "Chemicals", "Electronics", "Other"],
-                key="demand_ind"
-            )
-            material = st.text_input("Material Requirements", placeholder="e.g. Cellulosic organic fibers")
-            
-            col_fq3, col_fq24 = st.columns([2, 1])
-            with col_fq3:
-                quantity = st.number_input("Volume/Quantity", min_value=0.1, value=1.0, step=0.1, key="demand_qty")
-            with col_fq24:
-                unit = st.selectbox("Unit", ["tons", "kg"], key="demand_unit")
-                
-            location = st.text_input("Location (City, State)", placeholder="e.g. Richmond, VA", key="demand_loc")
-            details = st.text_area("Preferred Material Specs", placeholder="Specify purity levels, moisture content, delivery cycles...", key="demand_det")
-            
-            submit_demand = st.form_submit_button("Publish Material Demand")
-            if submit_demand:
-                if not company or not material or not location:
-                    st.error("Please fill in Company, Material, and Location fields.")
-                else:
-                    new_id = f"D{len(st.session_state.demands) + 1}"
-                    new_demand = {
-                        "id": new_id,
-                        "company": company,
-                        "industry": industry,
-                        "material": material,
-                        "quantity": float(quantity),
-                        "unit": unit,
-                        "location": location,
-                        "details": details
-                    }
-                    st.session_state.demands.append(new_demand)
-                    # Recalculate matches immediately
-                    trigger_matching_run(active_api_key)
-                    st.toast(f"Published Demand {new_id} & re-computed symbiosis options!", icon="✅")
-                    st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-        
-    st.markdown("---")
-    
-    # Listing databases below
-    st.subheader("📂 Registered Ledger Databases")
-    
-    col_table1, col_table2 = st.columns(2)
-    
-    with col_table1:
-        st.markdown("#### Active Waste Supplies (Producers)")
-        supplies_df = pd.DataFrame(st.session_state.supplies)
-        # Select specific columns to show cleanly
-        clean_supplies = supplies_df[["id", "company", "industry", "material", "quantity", "unit", "location"]]
-        st.dataframe(clean_supplies, use_container_width=True, hide_index=True)
-        
-    with col_table2:
-        st.markdown("#### Active Material Demands (Buyers)")
-        demands_df = pd.DataFrame(st.session_state.demands)
-        clean_demands = demands_df[["id", "company", "industry", "material", "quantity", "unit", "location"]]
-        st.dataframe(clean_demands, use_container_width=True, hide_index=True)
