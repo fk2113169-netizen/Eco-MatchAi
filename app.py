@@ -200,25 +200,24 @@ try:
 except Exception:
     pass
 
-# Sidebar Key Input
-st.sidebar.markdown("### 🔑 API Configuration")
-
+# Sidebar Key Input & Status
 if not active_api_key:
+    st.sidebar.markdown("### 🔑 API Configuration")
     active_api_key = st.sidebar.text_input(
         "Enter Google Gemini API Key:",
         type="password",
         help="Get a key from Google AI Studio. Required for semantic matching reasoning."
     )
-
-# Soft stop check
-if not active_api_key:
-    st.markdown("""
-    <div style="background-color: #FEE2E2; padding: 2rem; border-radius: 12px; border: 1px solid #FCA5A5; margin-bottom: 2rem;">
-        <h3 style="color: #991B1B; margin: 0 0 0.5rem 0;">⚠️ Security Notice: Gemini API Key Required</h3>
-        <p style="color: #7F1D1D; margin: 0;">Please provide your Google Gemini API Key in the sidebar settings. Without a key, the Multi-Agent matching routines are suspended to prevent application exceptions.</p>
-    </div>
-    """, unsafe_allow_html=True)
-    st.stop()
+    if not active_api_key:
+        st.markdown("""
+        <div style="background-color: #FEE2E2; padding: 2rem; border-radius: 12px; border: 1px solid #FCA5A5; margin-bottom: 2rem;">
+            <h3 style="color: #991B1B; margin: 0 0 0.5rem 0;">⚠️ Security Notice: Gemini API Key Required</h3>
+            <p style="color: #7F1D1D; margin: 0;">Please provide your Google Gemini API Key in the sidebar settings. Without a key, the Multi-Agent matching routines are suspended to prevent application exceptions.</p>
+        </div>
+        """, unsafe_allow_html=True)
+        st.stop()
+else:
+    st.sidebar.success("🟢 API Key Loaded in Background")
 
 # ---------------------------------------------------------
 # Helper Functions (Distance & Coordinate Resolution)
