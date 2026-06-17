@@ -190,10 +190,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# Safe API Key retrieval fallback loop
+# Safe API Key retrieval fallback loop (Gemini only)
 # ---------------------------------------------------------
 active_api_key = None
-active_maps_key = None
 
 try:
     if "GEMINI_API_KEY" in st.secrets:
@@ -201,29 +200,14 @@ try:
 except Exception:
     pass
 
-try:
-    if "Maps_API_KEY" in st.secrets:
-        active_maps_key = st.secrets["Maps_API_KEY"]
-    elif "MAPS_API_KEY" in st.secrets:
-        active_maps_key = st.secrets["MAPS_API_KEY"]
-except Exception:
-    pass
-
-# Sidebar Key Inputs
-st.sidebar.markdown("### 🔑 API Keys & Security")
+# Sidebar Key Input
+st.sidebar.markdown("### 🔑 API Configuration")
 
 if not active_api_key:
     active_api_key = st.sidebar.text_input(
         "Enter Google Gemini API Key:",
         type="password",
         help="Get a key from Google AI Studio. Required for semantic matching reasoning."
-    )
-
-if not active_maps_key:
-    active_maps_key = st.sidebar.text_input(
-        "Enter Google Maps API Key (Optional):",
-        type="password",
-        help="Optional. If provided, layers official Google Map tiles. Otherwise, falls back to open-source CartoDB mapping."
     )
 
 # Soft stop check
@@ -251,7 +235,11 @@ def get_lat_lon(location):
         "portland": (45.5152, -122.6784),
         "san antonio": (29.4241, -98.4936),
         "houston": (29.7604, -95.3698),
-        "oakland": (37.8044, -122.2712)
+        "oakland": (37.8044, -122.2712),
+        "round rock": (30.5083, -97.6789),
+        "san marcos": (29.8833, -97.9414),
+        "buda": (30.0841, -97.8436),
+        "bastrop": (30.1105, -97.3153)
     }
     cleaned = location.split(",")[0].strip().lower()
     if cleaned not in loc_map:
@@ -282,12 +270,11 @@ def init_session_state():
                 "company": "Apex Textiles",
                 "industry": "Textiles",
                 "material": "Mixed cotton scrap fabric",
-                "quantity": 500.0,
-                "unit": "kg",
-                "location": "Charlotte, NC",
+                "quantity": 0.5,  # 500kg converted to 0.5 tons
+                "city": "Charlotte, NC",
                 "latitude": 35.2271,
                 "longitude": -80.8431,
-                "details": "Unused off-cuts from garment manufacturing, 100% organic cotton, clean and sorted."
+                "details": "Unused cotton fabric scraps from garment sewing."
             },
             {
                 "id": "S2",
@@ -295,11 +282,10 @@ def init_session_state():
                 "industry": "Food Processing",
                 "material": "Spent coffee grounds",
                 "quantity": 12.0,
-                "unit": "tons",
-                "location": "Seattle, WA",
+                "city": "Seattle, WA",
                 "latitude": 47.6062,
                 "longitude": -122.3321,
-                "details": "Dehydrated spent coffee grounds from cold brew production, high nitrogen compost value."
+                "details": "Spent coffee grounds from commercial brewing operations."
             },
             {
                 "id": "S3",
@@ -307,11 +293,10 @@ def init_session_state():
                 "industry": "Construction",
                 "material": "Crushed concrete aggregates",
                 "quantity": 45.0,
-                "unit": "tons",
-                "location": "Austin, TX",
+                "city": "Austin, TX",
                 "latitude": 30.2672,
                 "longitude": -97.7431,
-                "details": "Recycled concrete crushed to 1-inch size, free of rebar, suitable for sub-base fill."
+                "details": "Aggregates recovered from concrete foundation demolition."
             },
             {
                 "id": "S4",
@@ -319,11 +304,10 @@ def init_session_state():
                 "industry": "Chemicals",
                 "material": "By-product industrial gypsum",
                 "quantity": 15.0,
-                "unit": "tons",
-                "location": "Baton Rouge, LA",
+                "city": "Baton Rouge, LA",
                 "latitude": 30.4515,
                 "longitude": -91.1871,
-                "details": "Synthetic gypsum generated during flue gas desulfurization, high purity calcium sulfate."
+                "details": "Desulfurization flue gas gypsum by-product."
             },
             {
                 "id": "S5",
@@ -331,11 +315,10 @@ def init_session_state():
                 "industry": "Electronics",
                 "material": "Non-functional fiberglass PCB substrates",
                 "quantity": 2.5,
-                "unit": "tons",
-                "location": "San Jose, CA",
+                "city": "San Jose, CA",
                 "latitude": 37.3382,
                 "longitude": -121.8863,
-                "details": "Stripped FR-4 fiberglass boards without electronic components, shredded."
+                "details": "Stripped fiberglass epoxy substrates."
             }
         ]
         
@@ -346,12 +329,11 @@ def init_session_state():
                 "company": "EcoInsulate Ltd.",
                 "industry": "Construction",
                 "material": "Raw cellulosic fibers",
-                "quantity": 800.0,
-                "unit": "kg",
-                "location": "Richmond, VA",
+                "quantity": 0.8,  # 800kg converted to 0.8 tons
+                "city": "Richmond, VA",
                 "latitude": 37.5407,
                 "longitude": -77.4360,
-                "details": "Looking for clean cotton, paper, or hemp fibers to process into blown-in attic insulation."
+                "details": "Raw fibers requested for insulation production lines."
             },
             {
                 "id": "D2",
@@ -359,11 +341,10 @@ def init_session_state():
                 "industry": "Food Processing",
                 "material": "Nitrogen-rich organic waste",
                 "quantity": 10.0,
-                "unit": "tons",
-                "location": "Portland, OR",
+                "city": "Portland, OR",
                 "latitude": 45.5152,
                 "longitude": -122.6784,
-                "details": "Seeking coffee grounds, fruit pulps, or vegetable wastes for composting lines."
+                "details": "Nitrogen-rich composting base stock feedstock."
             },
             {
                 "id": "D3",
@@ -371,11 +352,10 @@ def init_session_state():
                 "industry": "Construction",
                 "material": "Sub-base fill aggregate",
                 "quantity": 100.0,
-                "unit": "tons",
-                "location": "San Antonio, TX",
+                "city": "San Antonio, TX",
                 "latitude": 29.4241,
                 "longitude": -98.4936,
-                "details": "Acquiring crushed concrete, asphalt, or masonry debris for highway subgrade construction."
+                "details": "Inert fill aggregates for highway foundations."
             },
             {
                 "id": "D4",
@@ -383,11 +363,10 @@ def init_session_state():
                 "industry": "Construction",
                 "material": "Gypsum feedstock",
                 "quantity": 30.0,
-                "unit": "tons",
-                "location": "Houston, TX",
+                "city": "Houston, TX",
                 "latitude": 29.7604,
                 "longitude": -95.3698,
-                "details": "Requires gypsum (natural or synthetic) for plasterboard manufacturing."
+                "details": "Feedstock gypsum calcium sulfate."
             },
             {
                 "id": "D5",
@@ -395,11 +374,10 @@ def init_session_state():
                 "industry": "Chemicals",
                 "material": "Fiberglass reinforcing agents",
                 "quantity": 5.0,
-                "unit": "tons",
-                "location": "Oakland, CA",
+                "city": "Oakland, CA",
                 "latitude": 37.8044,
                 "longitude": -122.2712,
-                "details": "Searching for shredded fiberglass or composite scrap to use as structural filler."
+                "details": "Shredded composite reinforcing fillers."
             }
         ]
         
@@ -422,8 +400,8 @@ def init_session_state():
                 "supply_company": "Apex Textiles",
                 "demand_company": "EcoInsulate Ltd.",
                 "material": "Mixed cotton scrap fabric",
-                "quantity": 500.0,
-                "unit": "kg",
+                "quantity": 0.5,
+                "unit": "tons",
                 "carbon_saved_kg": 2850,
                 "value_exchanged": 850.0,
                 "date": "2026-06-16",
@@ -472,19 +450,19 @@ def fallback_matchmaker_engine(supplies, demands):
                 match_found = True
                 if s_id == "S1" and d_id == "D1":
                     confidence = 92
-                    explanation = "Apex Textiles' cotton scrap fabrics are 100% organic cellulose fibers. EcoInsulate processes raw cellulose into blown-in attic insulation. This forms a perfect circular loop where post-industrial textile scrap directly replaces virgin wood pulp or fiberglass feedstock."
+                    explanation = "Apex Textiles' cotton scrap fabrics are 100% organic cellulose fibers. EcoInsulate processes raw cellulose into attic insulation. Replaces virgin wood pulp or fiberglass."
                 elif s_id == "S2" and d_id == "D2":
                     confidence = 95
-                    explanation = "Spent coffee grounds from Brewery District Co. are highly nitrogenous organic matter. GreenGrow Fertilizer can blend them directly into composting feedstock to replace synthetic nitrogen components."
+                    explanation = "Spent coffee grounds are highly nitrogenous organic matter. GreenGrow Fertilizer can blend them directly into composting feedstock to replace synthetic nitrogen."
                 elif s_id == "S3" and d_id == "D3":
                     confidence = 88
-                    explanation = "BuildCo's crushed concrete aggregate meets the size and strength specs for RoadBase's highway subgrade. Reusing aggregate locally avoids mining virgin stone and transport emissions."
+                    explanation = "BuildCo's crushed concrete aggregate meets highway subgrade foundation standards, bypassing virgin rock extraction."
                 elif s_id == "S4" and d_id == "D4":
                     confidence = 90
-                    explanation = "ChemTech's flue gas desulfurization gypsum by-product is chemically identical to natural gypsum feedstock. PlasterBoard Systems can calcine and press it into wallboard."
+                    explanation = "Desulfurized gypsum by-product chemically matches plasterboard manufacturing requirements."
                 elif s_id == "S5" and d_id == "D5":
                     confidence = 85
-                    explanation = "CircuitRecycle's stripped fiberglass PCB substrates can be shredded and milled to serve as structural reinforcement filler in PolymerComposite's resin matrices."
+                    explanation = "Shredded composite board scrap serves as low-cost structural reinforcing fillers for resins."
             else:
                 # Basic keyword heuristics
                 cotton_keywords = ["cotton", "textile", "fabric", "garment", "fiber", "scraps"]
@@ -521,20 +499,16 @@ def fallback_matchmaker_engine(supplies, demands):
                 elif s["industry"] == d["industry"]:
                     match_found = True
                     confidence = 70
-                    explanation = f"Sector Overlap: Both operates in '{s['industry']}'. Material matches are compatible based on industrial sectors."
+                    explanation = f"Sector Overlap: Both operate in '{s['industry']}'. Material properties suggest compatibility."
                 elif len(set(s_mat.split()) & set(d_mat.split())) > 0:
                     match_found = True
                     confidence = 65
                     explanation = f"Shared Keywords: Matched based on textual description similarities: '{s['material']}' and '{d['material']}'."
 
             if match_found:
-                # Math-based distance logic
                 dist = haversine_math(s["latitude"], s["longitude"], d["latitude"], d["longitude"])
-                
-                qty_s_kg = s["quantity"] * 1000.0 if s["unit"] == "tons" else s["quantity"]
-                qty_d_kg = d["quantity"] * 1000.0 if d["unit"] == "tons" else d["quantity"]
-                matched_qty_kg = min(qty_s_kg, qty_d_kg)
-                landfill_diverted_tons = matched_qty_kg / 1000.0
+                matched_qty_tons = min(s["quantity"], d["quantity"])
+                matched_qty_kg = matched_qty_tons * 1000.0
                 
                 c_factor = 1.5
                 if "cotton" in s_mat or "textile" in s_mat or "fabric" in s_mat:
@@ -553,7 +527,7 @@ def fallback_matchmaker_engine(supplies, demands):
                 shipping_saved = matched_qty_kg * 0.00015 * (1000 - dist)
                 carbon_saved_kg = avoided_production_emissions - recycled_footprint + shipping_saved
                 
-                comp_text = f"Sourcing secondary {s['material']} from {s['company']} ({s['location']}) saves {carbon_saved_kg:,.0f} kg CO2e and diverts {landfill_diverted_tons:,.2f} tons from landfills."
+                comp_text = f"Sourcing secondary {s['material']} from {s['company']} ({s['city']}) saves {carbon_saved_kg:,.0f} kg CO2e and diverts {matched_qty_tons:,.2f} tons from landfills."
                 
                 matches.append({
                     "supply_id": s_id,
@@ -561,7 +535,7 @@ def fallback_matchmaker_engine(supplies, demands):
                     "confidence": confidence,
                     "explanation": explanation,
                     "local_distance_miles": round(dist),
-                    "landfill_diverted_tons": round(landfill_diverted_tons, 2),
+                    "landfill_diverted_tons": round(matched_qty_tons, 2),
                     "carbon_saved_kg": round(carbon_saved_kg),
                     "comparison_text": comp_text
                 })
@@ -579,14 +553,14 @@ def run_gemini_matchmaker(supplies, demands, api_key):
         
         supplies_data = [{
             "id": s["id"], "company": s["company"], "industry": s["industry"], 
-            "material": s["material"], "quantity": s["quantity"], "unit": s["unit"], 
-            "location": s["location"], "details": s.get("details", "")
+            "material": s["material"], "quantity": s["quantity"], "unit": "tons", 
+            "location": s["city"], "details": s.get("details", "")
         } for s in supplies]
         
         demands_data = [{
             "id": d["id"], "company": d["company"], "industry": d["industry"], 
-            "material": d["material"], "quantity": d["quantity"], "unit": d["unit"], 
-            "location": d["location"], "details": d.get("details", "")
+            "material": d["material"], "quantity": d["quantity"], "unit": "tons", 
+            "location": d["city"], "details": d.get("details", "")
         } for d in demands]
         
         prompt = f"""
@@ -647,9 +621,9 @@ def run_gemini_impact_calculator(matches, supplies, demands, api_key):
                 matches_data.append({
                     "supply_id": s_id, "demand_id": d_id,
                     "supply_material": s["material"], "supply_quantity": s["quantity"],
-                    "supply_unit": s["unit"], "supply_location": s["location"],
+                    "supply_unit": "tons", "supply_location": s["city"],
                     "demand_material": d["material"], "demand_quantity": d["quantity"],
-                    "demand_unit": d["unit"], "demand_location": d["location"]
+                    "demand_unit": "tons", "demand_location": d["city"]
                 })
                 
         if not matches_data:
@@ -787,10 +761,7 @@ tab1, tab2, tab3 = st.tabs(["📊 At a Glance (Dashboard)", "📥 Ingest Materia
 with tab1:
     completed_tx = [tx for tx in st.session_state.transactions if tx["status"] in ["Completed", "In Transit", "Contract Signed"]]
     
-    total_diverted = sum(
-        (tx["quantity"] if tx["unit"] == "tons" else tx["quantity"] / 1000.0) 
-        for tx in completed_tx
-    )
+    total_diverted = sum(tx["quantity"] for tx in completed_tx)
     total_carbon = sum(tx["carbon_saved_kg"] for tx in completed_tx)
     total_value = sum(tx["value_exchanged"] for tx in completed_tx)
     
@@ -825,20 +796,15 @@ with tab1:
         
     st.markdown("---")
     
-    # FOLIUM INTERACTIVE MAPPING LAYOUT
+    # OPEN-SOURCE INTERACTIVE MAPPING (OpenStreetMap)
     st.subheader("🗺️ National Circular Symbiosis Network")
     st.markdown("Pins represent Waste Supplies (Green) and Material Demands (Blue). Connecting lines indicate active circular matches.")
     
-    # Initialize Folium Map centered in US
-    m_tiles = "CartoDB positron"
-    if active_maps_key:
-        m_tiles = f"https://mt1.google.com/vt/lyrs=m&x={{x}}&y={{y}}&z={{z}}&key={active_maps_key}"
-        
+    # Initialize Folium Map centered in US with OpenStreetMap
     m = folium.Map(
         location=[38.0, -96.0], 
         zoom_start=4, 
-        tiles=m_tiles,
-        attr="Google Maps" if active_maps_key else "CartoDB Positron"
+        tiles="OpenStreetMap"
     )
     
     # Render Supplies (Green Pins)
@@ -849,8 +815,8 @@ with tab1:
                 popup=folium.Popup(
                     f"<b>📤 {s['company']} (Supply)</b><br>"
                     f"Material: {s['material']}<br>"
-                    f"Qty: {s['quantity']} {s['unit']}<br>"
-                    f"City: {s['location']}", 
+                    f"Qty: {s['quantity']:.1f} Tons<br>"
+                    f"City: {s['city']}", 
                     max_width=300
                 ),
                 icon=folium.Icon(color="green", icon="leaf")
@@ -864,8 +830,8 @@ with tab1:
                 popup=folium.Popup(
                     f"<b>🏭 {d['company']} (Demand)</b><br>"
                     f"Material: {d['material']}<br>"
-                    f"Qty: {d['quantity']} {d['unit']}<br>"
-                    f"City: {d['location']}", 
+                    f"Qty: {d['quantity']:.1f} Tons<br>"
+                    f"City: {d['city']}", 
                     max_width=300
                 ),
                 icon=folium.Icon(color="blue", icon="industry", prefix="fa")
@@ -948,7 +914,7 @@ with tab1:
 # ---------------------------------------------------------
 with tab2:
     st.subheader("📥 Materials Ingestion Center")
-    st.markdown("Ingest industrial supply and demands using manual forms or batch CSV/Excel uploaders.")
+    st.markdown("Ingest industrial supply and demands using manual forms or batch CSV uploaders.")
     
     col_i1, col_i2 = st.columns(2)
     
@@ -961,14 +927,8 @@ with tab2:
             company = st.text_input("Company Name", placeholder="e.g. EcoFibers Corp")
             industry = st.selectbox("Industry Category", ["Textiles", "Construction", "Food Processing", "Chemicals", "Electronics", "Other"])
             material = st.text_input("Material Description", placeholder="e.g. Cardboard waste")
-            
-            col_qty, col_unit = st.columns([2, 1])
-            with col_qty:
-                quantity = st.number_input("Volume/Quantity", min_value=0.1, value=10.0, step=0.1)
-            with col_unit:
-                unit = st.selectbox("Unit", ["tons", "kg"])
-                
-            location = st.text_input("City, State", placeholder="e.g. Portland, OR")
+            quantity = st.number_input("Quantity (Tons)", min_value=0.1, value=10.0, step=0.1)
+            location = st.text_input("City, State", placeholder="e.g. Austin, TX")
             
             col_lat, col_lon = st.columns(2)
             with col_lat:
@@ -976,7 +936,7 @@ with tab2:
             with col_lon:
                 lon_in = st.number_input("Longitude (Optional)", value=0.0, format="%.4f", help="Leave 0.0 to auto-locate city name.")
                 
-            details = st.text_area("Specifications/Details", placeholder="Describe impurities, packing details, moisture context...")
+            details = st.text_area("Specifications/Details", placeholder="Describe impurities, moisture context...")
             
             submit_manual = st.form_submit_button("Post Listing")
             if submit_manual:
@@ -991,8 +951,8 @@ with tab2:
                         "industry": industry,
                         "material": material,
                         "quantity": float(quantity),
-                        "unit": unit,
-                        "location": location,
+                        "unit": "tons",
+                        "city": location,
                         "latitude": lat,
                         "longitude": lon,
                         "details": details
@@ -1011,60 +971,98 @@ with tab2:
                     st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
         
-    # Form B: Bulk File Ingestion
+    # Form B: Bulk File Ingestion & Template Generator
     with col_i2:
         st.markdown("<div class='ingest-box-b'>", unsafe_allow_html=True)
         st.markdown("### 📂 Form B: Bulk Ingestion")
-        st.markdown("Upload a CSV or Excel (`.xlsx`) sheet matching the templates below to add multiple records in one click.")
+        st.markdown("Upload a CSV file matching the required columns to bulk ingest material supplies and demands.")
         
-        # Download templates
-        template_csv = "Type,Company,Industry,Material,Quantity,Unit,Location,Latitude,Longitude,Details\nSupply,Organic Farms,Food Processing,Spent coffee grounds,8.5,tons,\"Portland, OR\",45.5152,-122.6784,Clean organic waste\nDemand,Fibers Group,Construction,Raw cellulosic fibers,600,kg,\"Richmond, VA\",37.5407,-77.4360,Clean insulation filler"
-        st.download_button(
-            label="📥 Download Template (CSV)",
-            data=template_csv,
-            file_name="ecomatch_bulk_template.csv",
-            mime="text/csv"
-        )
+        # Fake Data Generator / Template Download
+        col_gen, col_upload_label = st.columns([1, 1])
+        with col_gen:
+            if st.button("Generate Sample CSV Template", use_container_width=True):
+                # Central Texas single region mock data
+                sample_data = {
+                    "Company Name": [
+                        "Austin E-Recycling", 
+                        "Round Rock Insulation", 
+                        "San Marcos Composters", 
+                        "Buda Coffee Roasters", 
+                        "Bastrop Aggregates"
+                    ],
+                    "Type": ["Supply", "Demand", "Demand", "Supply", "Supply"],
+                    "Industry": ["Electronics", "Construction", "Food Processing", "Food Processing", "Construction"],
+                    "Material Type": [
+                        "Non-functional fiberglass PCB substrates", 
+                        "Raw cellulosic fibers", 
+                        "Nitrogen-rich organic waste", 
+                        "Spent coffee grounds", 
+                        "Crushed concrete aggregates"
+                    ],
+                    "Quantity (Tons)": [2.5, 3.0, 15.0, 12.0, 45.0],
+                    "City": ["Austin, TX", "Round Rock, TX", "San Marcos, TX", "Buda, TX", "Bastrop, TX"],
+                    "Latitude": [30.2672, 30.5083, 29.8833, 30.0841, 30.1105],
+                    "Longitude": [-97.7431, -97.6789, -97.9414, -97.8436, -97.3153]
+                }
+                sample_df = pd.DataFrame(sample_data)
+                
+                # Convert to CSV bytes
+                csv_buffer = io.StringIO()
+                sample_df.to_csv(csv_buffer, index=False)
+                csv_bytes = csv_buffer.getvalue()
+                
+                st.download_button(
+                    label="📥 Download mock_data.csv",
+                    data=csv_bytes,
+                    file_name="mock_data.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
+                st.success("Mock Data CSV template successfully generated!")
         
         st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
         
-        uploaded_file = st.file_uploader("Upload Bulk Material File (CSV or Excel)", type=["csv", "xlsx"])
+        uploaded_file = st.file_uploader("Upload Bulk Material File (CSV)", type=["csv"])
         if uploaded_file is not None:
             try:
-                if uploaded_file.name.endswith(".csv"):
-                    df = pd.read_csv(uploaded_file)
-                else:
-                    df = pd.read_excel(uploaded_file)
-                    
-                df.columns = [c.strip().lower() for c in df.columns]
-                required_cols = ["type", "company", "industry", "material", "quantity", "unit", "location"]
-                missing = [c for c in required_cols if c not in df.columns]
+                df = pd.read_csv(uploaded_file)
+                
+                # Clean headers
+                df.columns = [c.strip() for c in df.columns]
+                
+                expected_cols = [
+                    "Company Name", "Type", "Industry", "Material Type", 
+                    "Quantity (Tons)", "City", "Latitude", "Longitude"
+                ]
+                
+                missing = [c for c in expected_cols if c not in df.columns]
                 
                 if missing:
-                    st.error(f"Missing required columns: {', '.join(missing)}")
+                    st.error(f"Missing required columns in CSV: {', '.join(missing)}")
                 else:
                     new_supplies = []
                     new_demands = []
+                    
                     for _, row in df.iterrows():
-                        row_type = str(row["type"]).strip().lower()
-                        lat_val = row.get("latitude")
-                        lon_val = row.get("longitude")
+                        row_type = str(row["Type"]).strip().lower()
+                        lat_val = row["Latitude"]
+                        lon_val = row["Longitude"]
                         
                         if pd.isna(lat_val) or pd.isna(lon_val) or float(lat_val) == 0.0:
-                            lat, lon = get_lat_lon(str(row["location"]))
+                            lat, lon = get_lat_lon(str(row["City"]))
                         else:
                             lat, lon = float(lat_val), float(lon_val)
                             
                         record = {
-                            "company": str(row["company"]),
-                            "industry": str(row["industry"]),
-                            "material": str(row["material"]),
-                            "quantity": float(row["quantity"]),
-                            "unit": str(row["unit"]),
-                            "location": str(row["location"]),
+                            "company": str(row["Company Name"]),
+                            "industry": str(row["Industry"]),
+                            "material": str(row["Material Type"]),
+                            "quantity": float(row["Quantity (Tons)"]),
+                            "unit": "tons",
+                            "city": str(row["City"]),
                             "latitude": lat,
                             "longitude": lon,
-                            "details": str(row["details"]) if "details" in df.columns and not pd.isna(row["details"]) else "Bulk Ingested Listing"
+                            "details": "Bulk Ingested Listing"
                         }
                         
                         if "supply" in row_type:
@@ -1085,7 +1083,7 @@ with tab2:
                         trigger_matching_run(active_api_key)
                         st.rerun()
                     else:
-                        st.warning("No valid records found in uploader. Ensure the 'Type' column contains 'Supply' or 'Demand'.")
+                        st.warning("No valid records found in uploader. Ensure 'Type' column contains 'Supply' or 'Demand'.")
             except Exception as e:
                 st.error(f"Error reading file: {e}")
         st.markdown("</div>", unsafe_allow_html=True)
@@ -1099,14 +1097,20 @@ with tab2:
     with table_supplies:
         supp_df = pd.DataFrame(st.session_state.supplies)
         st.dataframe(
-            supp_df[["id", "company", "industry", "material", "quantity", "unit", "location", "latitude", "longitude"]], 
+            supp_df[["id", "company", "industry", "material", "quantity", "city", "latitude", "longitude"]].rename(columns={
+                "company": "Company Name", "industry": "Industry", "material": "Material Type", 
+                "quantity": "Quantity (Tons)", "city": "City", "latitude": "Latitude", "longitude": "Longitude"
+            }), 
             use_container_width=True, hide_index=True
         )
         
     with table_demands:
         dem_df = pd.DataFrame(st.session_state.demands)
         st.dataframe(
-            dem_df[["id", "company", "industry", "material", "quantity", "unit", "location", "latitude", "longitude"]], 
+            dem_df[["id", "company", "industry", "material", "quantity", "city", "latitude", "longitude"]].rename(columns={
+                "company": "Company Name", "industry": "Industry", "material": "Material Type", 
+                "quantity": "Quantity (Tons)", "city": "City", "latitude": "Latitude", "longitude": "Longitude"
+            }), 
             use_container_width=True, hide_index=True
         )
 
@@ -1166,16 +1170,13 @@ with tab3:
             with col_m2:
                 st.markdown("<div style='height: 25px;'></div>", unsafe_allow_html=True)
                 
-                qty_s_kg = s["quantity"] * 1000.0 if s["unit"] == "tons" else s["quantity"]
-                qty_d_kg = d["quantity"] * 1000.0 if d["unit"] == "tons" else d["quantity"]
-                exchanged_qty_kg = min(qty_s_kg, qty_d_kg)
-                exchanged_qty_t = exchanged_qty_kg / 1000.0
+                exchanged_qty_t = min(s["quantity"], d["quantity"])
                 
                 st.markdown(f"""
                 <div style="background-color: #ffffff; border: 1px solid #E2E8F0; padding: 1rem; border-radius: 10px; text-align: center;">
                     <div style="font-size: 0.75rem; color: #64748B; font-weight: 600; text-transform: uppercase;">Logistics Estimate</div>
                     <div style="font-size: 1.1rem; font-weight: 700; color: #1E293B; margin-top: 0.25rem;">📍 {dist} miles</div>
-                    <div style="font-size: 0.75rem; color: #8EA885; font-weight: 500; margin-top: 0.1rem;">Supply: {s['location']} | Demand: {d['location']}</div>
+                    <div style="font-size: 0.75rem; color: #8EA885; font-weight: 500; margin-top: 0.1rem;">Supply: {s['city']} | Demand: {d['city']}</div>
                     <div style="height: 15px;"></div>
                 """, unsafe_allow_html=True)
                 
@@ -1201,8 +1202,8 @@ with tab3:
                         "supply_company": s["company"],
                         "demand_company": d["company"],
                         "material": s["material"],
-                        "quantity": round(exchanged_qty_t, 2) if s["unit"] == "tons" else round(exchanged_qty_kg, 1),
-                        "unit": s["unit"],
+                        "quantity": round(exchanged_qty_t, 2),
+                        "unit": "tons",
                         "carbon_saved_kg": saved_co2,
                         "value_exchanged": round(value_exchanged, 2),
                         "date": time.strftime("%Y-%m-%d"),
